@@ -395,8 +395,10 @@ describe("reading the table on a host on Windows itself", () => {
     await settle();
     expect(tables.procs).toHaveLength(1);
     expect(tables.containers[0]?.containers.has(CONTAINER)).toBe(true);
-    // A container runs: Docker is asked what it is, through the same shell.
-    expect(shell?.written.at(-1)).toStartWith("docker ps -q");
+    // A container runs: Docker is asked what it is, in a shell beside it that may hang alone.
+    expect(shell?.written.at(-1)).toStartWith(PROCS_READ);
+    expect(children).toHaveLength(2);
+    expect(children[1]?.written.at(-1)).toStartWith("docker ps -q");
   });
 
   test("for the nanny, the table alone", async () => {

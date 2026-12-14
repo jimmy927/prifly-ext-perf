@@ -202,17 +202,18 @@ export function parseScan(out: string): TranscriptRead {
  * `find` does not follow a symlinked account folder (here all link to
  * `~/.claude/projects`, which would be walked seven times, 2 s against 0.3 s);
  * an account folder that is a real one is walked, and `sort -u` drops repeats.
+ * The sessions are picked by one `grep` over the changed transcripts' paths, not
+ * by `find`: two patterns a session there, tried on each of 75,000 files, took
+ * 17 s with 112 sessions, against 0.75 s (2026-12-14).
  */
 export function transcriptScan(sessions: readonly ExtensionSession[], since: number): string {
   const ids = sessions.map((session) => session.id).filter((id) => SESSION_ID.test(id));
   if (ids.length === 0) return HOME_LINE;
-  const names = ids
-    .flatMap((id) => [`-name '${id}.jsonl'`, `-path '*/${id}/subagents/*.jsonl'`])
-    .join(" -o ");
+  const own = `/(${ids.join("|")})(/subagents/[^/]+)?\\.jsonl$`;
   const roots = '"$HOME/.claude/projects" "$HOME"/.local/share/prifly/accounts/*/projects';
   return (
-    `${HOME_LINE}; find ${roots} -maxdepth 4 -type f -newermt @${Math.floor(since / 1000)} \\( ${names} \\) -print0 2>/dev/null` +
-    ` | xargs -0 -r realpath -z | sort -zu | xargs -0 -r tail -q -c ${TAIL_BYTES}` +
+    `${HOME_LINE}; find ${roots} -maxdepth 4 -name '*.jsonl' -type f -newermt @${Math.floor(since / 1000)} -print0 2>/dev/null` +
+    ` | LC_ALL=C grep -zE '${own}' | xargs -0 -r realpath -z | sort -zu | xargs -0 -r tail -q -c ${TAIL_BYTES}` +
     " | grep -a '\"tool_use\".*docker'; true"
   );
 }

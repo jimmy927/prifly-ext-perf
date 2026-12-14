@@ -579,7 +579,10 @@ each file under its header, parsed by the same parsers as a host inside WSL.
 At most one such read is in flight; one that takes over 10 s ends the shell,
 which is WSL gone. Containers' names and mounts come from the `docker` command
 inside WSL (`docker ps` and `docker inspect`, every 10 s while one runs),
-which talks to the same Docker. So the prifly tab, the nanny and **What uses
+which talks to the same Docker. Docker's commands, the processes' PSS and the
+transcript scan that finds who started a container each have a `wsl.exe` of
+their own beside that shell: one that is slow or hangs ends only its own, and
+WSL is still read. So the prifly tab, the nanny and **What uses
 the CPU now** work as on a host inside WSL. While WSL is not running, the
 prifly tab says why, and the table and containers kept so far are dropped.
 

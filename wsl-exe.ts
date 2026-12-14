@@ -5,8 +5,9 @@
  * `==> /proc/… <==` header), whose output goes through `wsl.ts`'s parsers.
  * No `\\wsl.localhost`, and no process started per read but the `tail`.
  * While someone looks, the same shell also reads the process table and
- * Docker's cgroups (`PROCS_READ`, through `tables.ts`) and asks the `docker`
- * inside WSL what each container is.
+ * Docker's cgroups (`PROCS_READ`, through `tables.ts`). What may be slow has a
+ * shell of its own (`runAside`): asking the `docker` inside WSL what each
+ * container is, the processes' PSS, and the transcript scan.
  *
  * `wsl.exe` would boot the WSL VM if it is not running, and keep it from
  * shutting down while it runs: so it is started only once
@@ -267,6 +268,12 @@ export type WslDeps = {
   probeTimeout?: number;
 };
 
+/**
+ * The shells beside the reads' own (`runAside`): Docker's commands, the
+ * processes' PSS, and the transcript scan, so that none waits on another.
+ */
+export type Lane = "docker" | "pss" | "transcripts";
+
 /** A time of day as the reader's clock shows it, "14:05:30". */
 export function clock(at: number): string {
   return new Date(at).toTimeString().slice(0, 8);
@@ -298,6 +305,8 @@ export class WslLinux {
   private readonly readTimeout: number;
   private readonly probeTimeout: number;
   private shell: ScriptShell | null = null;
+  /** The shells of `runAside`, by lane; each started on its first script. */
+  private readonly lanes = new Map<Lane, ScriptShell>();
   private busy = false;
   private probing = false;
   /** When WSL is asked about next; 0 while that is not waited for. */
@@ -379,29 +388,67 @@ export class WslLinux {
   }
 
   /**
+   * Runs `script` in the shell of `lane`, a `wsl.exe` beside the one the reads
+   * go through, for what may be slow or hang (Docker, page tables, the
+   * transcripts). A script that times out there ends that shell alone, and the
+   * lane's next script starts a new one: it neither holds up the reads nor
+   * counts as WSL gone. On 2026-12-14 a transcript scan over its 10 s ended the
+   * reads' shell every minute, so the WSL tile was never split. Rejects while
+   * WSL is not read, as `run` does.
+   */
+  runAside(lane: Lane, script: string, timeout: number): Promise<string> {
+    if (this.shell === null || this.why !== "") return Promise.reject(new Error(this.absent));
+    const shell = this.lanes.get(lane) ?? this.newLane(lane);
+    return shell.run(script, timeout).catch((error: unknown) => {
+      if (error instanceof ScriptTimeout && this.lanes.get(lane) === shell) this.lanes.delete(lane);
+      throw error;
+    });
+  }
+
+  private newLane(lane: Lane): ScriptShell {
+    const shell = this.shellOnce(() => {
+      if (this.lanes.get(lane) === shell) this.lanes.delete(lane);
+    });
+    this.lanes.set(lane, shell);
+    return shell;
+  }
+
+  private closeLanes(): void {
+    const lanes = [...this.lanes.values()];
+    this.lanes.clear();
+    for (const shell of lanes) shell.close();
+  }
+
+  /**
    * A shell that starts one `wsl.exe` and never another: `ScriptShell` would
    * start a new one on the next read after the old one ended, and that would
    * boot a VM that `wsl --shutdown` just stopped. Its end, between reads or
    * during one, is WSL gone, asked about again in a minute.
    */
   private newShell(): ScriptShell {
+    const shell = this.shellOnce((reason) => {
+      if (this.shell === shell) this.gone(`WSL's shell ended (${reason})`);
+    });
+    return shell;
+  }
+
+  /** A `ScriptShell` over one `wsl.exe`, `ended` called with why when that ends. */
+  private shellOnce(ended: (reason: string) => void): ScriptShell {
     let started = false;
-    const shell = new ScriptShell(() => {
+    return new ScriptShell(() => {
       if (started) throw new Error("the shell ended; WSL is asked about again first");
       started = true;
       const child = this.deps.spawn();
-      child.onExit((reason) => {
-        if (this.shell === shell) this.gone(`WSL's shell ended (${reason})`);
-      });
+      child.onExit(ended);
       return child;
     }, SH_FRAME);
-    return shell;
   }
 
   stop(): void {
     this.stopped = true;
     this.shell?.close();
     this.shell = null;
+    this.closeLanes();
   }
 
   /**
@@ -415,6 +462,7 @@ export class WslLinux {
     const shell = this.shell;
     this.shell = null;
     shell?.close();
+    this.closeLanes();
   }
 }
 

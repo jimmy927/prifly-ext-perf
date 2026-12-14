@@ -46,8 +46,14 @@ const DOCKER_EVERY = 10_000;
  */
 const STATS_EVERY = 2_000;
 const STATS_IDLE = 10_000;
-/** The longest a read through WSL may take; one that takes longer ends the shell, and WSL counts as gone. */
+/**
+ * The longest a read through WSL may take. The process table's read that takes
+ * longer ends the shell, and WSL counts as gone; the others' (`runAside`) end
+ * only their own.
+ */
 const WSL_TIMEOUT = 10_000;
+/** The transcript scan's: it reads up to 2 MB of every session's transcripts, hundreds of MB in all. */
+const SCAN_TIMEOUT = 60_000;
 /** The `claude` processes' PSS walks their page tables: at most this often. */
 const PSS_EVERY = 10_000;
 /**
@@ -122,7 +128,9 @@ export class Tables {
             home: homedir(),
           })
         : (sessions, since) =>
-            wsl.run(transcriptScan(sessions, since), WSL_TIMEOUT).then(parseScan);
+            wsl
+              .runAside("transcripts", transcriptScan(sessions, since), SCAN_TIMEOUT)
+              .then(parseScan);
     this.starters = new Starters(read, (error) => deps.log("docker_starters_failed", { error }));
   }
 
@@ -174,7 +182,7 @@ export class Tables {
     this.pssReading = true;
     const generation = this.pssGeneration;
     wsl
-      .run(command, WSL_TIMEOUT)
+      .runAside("pss", command, WSL_TIMEOUT)
       .then((out) => {
         // Not when the tab was left (`clearPss`) while it read: that answer says nothing now.
         if (wsl.absent === "" && !this.stopped && generation === this.pssGeneration) {
@@ -241,7 +249,9 @@ export class Tables {
     const read =
       wsl === null
         ? readContainerStats()
-        : wsl.run(DOCKER_STATS, WSL_TIMEOUT).then((out) => parseStats(out, Date.now()));
+        : wsl
+            .runAside("docker", DOCKER_STATS, WSL_TIMEOUT)
+            .then((out) => parseStats(out, Date.now()));
     read
       .then((found) => {
         this.statsFailing = false;
@@ -266,7 +276,9 @@ export class Tables {
     this.dockerAt = now;
     const wsl = this.deps.wsl;
     const infos =
-      wsl === null ? containerInfos() : wsl.run(DOCKER_INSPECT, WSL_TIMEOUT).then(parseInspect);
+      wsl === null
+        ? containerInfos()
+        : wsl.runAside("docker", DOCKER_INSPECT, WSL_TIMEOUT).then(parseInspect);
     infos
       .then((found) => {
         this.dockerInfos = found;
